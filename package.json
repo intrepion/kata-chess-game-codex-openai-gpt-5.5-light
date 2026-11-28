@@ -2,10 +2,13 @@
   "scripts": {
     "check": "node --test test/*.test.js && node --check chess-rules.js && node --check game.js && npx playwright test",
     "test:rules": "node --test test/*.test.js",
-    "test:browser": "npx playwright test"
+    "test:browser": "npx playwright test",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "@playwright/test": "^1.56.1"
+    "@playwright/test": "^1.56.1",
+    "typescript": "5.9.3"
   },
   "dependencies": {
     "chess.js": "^1.4.0"
