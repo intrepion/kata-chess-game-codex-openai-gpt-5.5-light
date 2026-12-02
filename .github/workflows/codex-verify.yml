@@ -22,4 +22,8 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- chess-rules.js game.js
       - run: npm run test:rules
+      - name: Install locked coverage tooling
+        run: npm ci --prefix coverage-tools --ignore-scripts
+      - name: Report authored game coverage
+        run: npm run --prefix coverage-tools report
       - run: node scripts/verify-arcade.mjs
