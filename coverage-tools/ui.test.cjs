@@ -1,0 +1,78 @@
+const fs=require('node:fs'),a=require('node:assert/strict'),vm=require('node:vm'),test=require('node:test');
+const {createCoverageMap}=require('istanbul-lib-coverage');
+const base=JSON.parse(fs.readFileSync('rules-map.json','utf8')),map=createCoverageMap({});
+const expected=JSON.parse(fs.readFileSync('source-maps.json','utf8'));
+a.deepEqual(Object.keys(base),['chess-rules.ts']);for(const k of ['statementMap','fnMap','branchMap'])a.deepEqual(base['chess-rules.ts'][k],expected['chess-rules.ts'][k]);map.merge(base);
+function fixture({saved=null,denied=false}={}){
+  class N extends EventTarget {
+    children=[];dataset={};attrs={};classes=new Set();value='';
+    classList={add:(...names)=>names.forEach(x=>this.classes.add(x))};
+    setAttribute(k,v){this.attrs[k]=v} appendChild(n){this.children.push(n)}
+    set innerHTML(s){this.html=s;this.children=[]} get innerHTML(){return this.html}
+    querySelectorAll(k){return k==='.square'?this.children:[]} focus(){doc.activeElement=this} select(){this.selectedText=true}
+  }
+  class TA extends N{}
+  const nodes=new Map(),get=id=>{if(!nodes.has(id))nodes.set(id,id==='fen-box'?new TA():new N());return nodes.get(id);};
+  const doc={getElementById:get,createElement:()=>new N()},clipboard=[],writes=[],window={};
+  const ctx=vm.createContext({window,document:doc,HTMLTextAreaElement:TA,navigator:{clipboard:{async writeText(v){clipboard.push(v)}}},
+    localStorage:{getItem(){if(denied)throw Error('denied');return saved;},setItem(k,v){if(denied)throw Error('denied');writes.push([k,v]);}}});
+  for(const f of ['vendor/chess-vendor.js','chess-rules.js','game.js']) vm.runInContext(fs.readFileSync(''+f,'utf8'),ctx,{filename:f});
+  const emit=(who,name,props={})=>{const e=Object.assign(new Event(name,{cancelable:true}),props);who.dispatchEvent(e);return e;};
+  const sq=s=>get('board').children.find(x=>x.dataset.square===s);
+  return {get,doc,window,clipboard,writes,emit,sq,click:id=>emit(get(id),'click'),
+    square:s=>emit(sq(s),'click'),state:()=>JSON.parse(get('debug-state').textContent),
+    record(){const g=JSON.parse(JSON.stringify(ctx.__coverage__));a.deepEqual(Object.keys(g).sort(),Object.keys(expected).sort());for(const n of Object.keys(g))for(const k of ['statementMap','fnMap','branchMap'])a.deepEqual(g[n][k],expected[n][k]);map.merge(g);}
+  };
+}
+test('board keyboard focus, selection, drag/pointer, history, capture and undo use real chess rules',()=>{
+  const f=fixture();const {get,doc,emit,sq,square,click,state}=f;
+  a.equal(get('board').children.length,64);a.equal(get('board').children[0].dataset.square,'a8');
+  a.ok(emit(sq('a8'),'keydown',{key:'ArrowRight'}).defaultPrevented);a.equal(doc.activeElement.dataset.square,'b8');
+  emit(sq('b8'),'keydown',{key:'ArrowDown'});a.equal(doc.activeElement.dataset.square,'b7');
+  emit(sq('b7'),'keydown',{key:'ArrowLeft'});a.equal(doc.activeElement.dataset.square,'a7');
+  emit(sq('a7'),'keydown',{key:'ArrowUp'});a.equal(doc.activeElement.dataset.square,'a8');
+  emit(sq('e2'),'keydown',{key:'Enter'});a.deepEqual(state().legalTargets,['e3','e4']);a.ok(sq('e4').classes.has('legal'));
+  emit(sq('e4'),'keydown',{key:' '});a.deepEqual(state().history,['e4']);
+  const data=new Map(),dataTransfer={setData:(k,v)=>data.set(k,v),getData:k=>data.get(k)};
+  a.ok(emit(sq('e4'),'dragstart',{dataTransfer}).defaultPrevented);
+  emit(sq('d7'),'dragstart',{dataTransfer});emit(sq('d5'),'drop',{dataTransfer});
+  a.deepEqual(state().history,['e4','d5']);
+  emit(sq('e4'),'pointerdown');a.ok(sq('d5').classes.has('capture'));emit(sq('d5'),'pointerup');
+  a.deepEqual(state().history,['e4','d5','exd5']);a.equal(get('captured-pieces').textContent,'Black Pawn');
+  click('undo-move');a.deepEqual(state().history,['e4','d5']);a.equal(get('captured-pieces').textContent,'None');
+  click('flip-board');a.equal(get('board').children[0].dataset.square,'h1');
+  click('new-game');a.deepEqual(state().history,[]);
+  a.equal(f.writes.at(-1)[0],'quiet-chess-current');
+  f.record();
+});
+test('FEN import rejects malformed data, exports current game, and prompts for underpromotion',async()=>{
+  const f=fixture({denied:true});const {get,click,state,square,emit}=f;
+  get('fen-box').value='not chess';click('load-fen');a.equal(get('aria-status').textContent,'Invalid FEN.');
+  get('fen-box').value='7k/P7/8/8/8/8/8/7K w - - 0 1';click('load-fen');a.match(state().fen,/^7k\/P7/);
+  square('a7');square('a8');a.equal(get('promotion-modal').hidden,false);
+  a.deepEqual(get('promotion-choices').children.map(x=>x.textContent),['Queen','Rook','Bishop','Knight']);
+  emit(get('promotion-choices').children[3],'click');a.equal(get('promotion-modal').hidden,true);
+  a.match(state().fen,/^N6k/);a.equal(f.writes.length,0);
+  click('mute-sound');a.equal(get('mute-sound').attrs['aria-pressed'],'true');
+  click('copy-fen');await Promise.resolve();a.equal(f.clipboard[0],state().fen);
+  f.record();
+});
+test.after(()=>{const {lines,branches}=map.getCoverageSummary().toJSON();console.log('Whole authored game: '+lines.covered+'/'+lines.total+' lines, '+branches.covered+'/'+branches.total+' branches.');});
+
+test('stored match reload, sound, checkmate and stalemate are announced by the UI',()=>{
+  const first=fixture();first.square('e2');first.square('e4');
+  const f=fixture({saved:first.writes.at(-1)[1]});a.deepEqual(f.state().history,['e4']);
+  const notes=[];f.window.AudioContext=class {
+    currentTime=0;createOscillator(){return {frequency:{},connect(){},start(){notes.push(this.frequency.value);},stop(){}}}
+    createGain(){return {gain:{},connect(){}}}
+  };
+  f.click('new-game');
+  for(const [from,to] of [['f2','f3'],['e7','e5'],['g2','g4'],['d8','h4']]){f.square(from);f.square(to);}
+  a.equal(f.get('turn-status').textContent,'Black wins by checkmate.');
+  a.equal(notes.at(-1),180);a.ok(f.sq('e1').classes.has('check'));
+  f.get('fen-box').value='7k/5Q2/6K1/8/8/8/8/8 b - - 0 1';f.click('load-fen');
+  a.equal(f.get('turn-status').textContent,'Draw by stalemate.');
+  f.click('mute-sound');f.click('new-game');const count=notes.length;
+  f.square('e2');f.square('e4');a.equal(notes.length,count);
+  first.record();f.record();
+});
