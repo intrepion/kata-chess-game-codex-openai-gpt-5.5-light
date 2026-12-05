@@ -76,3 +76,32 @@ test('stored match reload, sound, checkmate and stalemate are announced by the U
   f.square('e2');f.square('e4');a.equal(notes.length,count);
   first.record();f.record();
 });
+
+test('bad stored game, empty drop and illegal drop leave the board playable',()=>{
+  const f=fixture({saved:'{broken json'});const {emit,sq,square,state}=f;
+  a.deepEqual(state().history,[]);
+  a.ok(emit(sq('e4'),'dragover').defaultPrevented);
+  a.ok(emit(sq('e4'),'drop').defaultPrevented);
+  emit(sq('e4'),'pointerdown');emit(sq('e4'),'pointerup');
+  a.deepEqual(state().history,[]);
+  const dataTransfer={getData:()=> 'e2'};
+  emit(sq('e5'),'drop',{dataTransfer});
+  a.deepEqual(state().legalTargets,[]);
+  a.deepEqual(state().history,[]);
+  square('e2');square('e4');
+  a.deepEqual(state().history,['e4']);
+  f.record();
+});
+
+test('checking move announces the threatened side; rejecting clipboard preserves manual FEN copy',async()=>{
+  const f=fixture();const {get,click,square,state}=f;
+  get('fen-box').value='4k3/8/8/8/8/8/R7/4K3 w - - 0 1';
+  click('load-fen');
+  square('a2');square('a8');
+  a.equal(get('turn-status').textContent,'Black to move, in check.');
+  f.clipboard.push=()=>{throw new Error('Clipboard permission denied');};
+  click('copy-fen');await Promise.resolve();
+  a.equal(get('fen-box').selectedText,true);
+  a.equal(get('fen-box').value,state().fen);
+  f.record();
+});
