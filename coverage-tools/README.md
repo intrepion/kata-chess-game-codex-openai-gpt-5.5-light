@@ -3,6 +3,7 @@
 Run from the repository root with Node.js 24:
 
 ```sh
+npm ci --ignore-scripts
 npm ci --prefix coverage-tools --ignore-scripts
 npm run --prefix coverage-tools report
 ```
