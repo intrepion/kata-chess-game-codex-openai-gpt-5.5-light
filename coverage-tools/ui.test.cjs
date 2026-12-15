@@ -3,7 +3,13 @@ const {createCoverageMap}=require('istanbul-lib-coverage');
 const base=JSON.parse(fs.readFileSync('rules-map.json','utf8')),map=createCoverageMap({});
 const expected=JSON.parse(fs.readFileSync('source-maps.json','utf8'));
 a.deepEqual(Object.keys(base),['chess-rules.ts']);for(const k of ['statementMap','fnMap','branchMap'])a.deepEqual(base['chess-rules.ts'][k],expected['chess-rules.ts'][k]);map.merge(base);
-function fixture({saved=null,denied=false}={}){
+function recordCoverage(ctx,names=Object.keys(expected)){
+  const g=JSON.parse(JSON.stringify(ctx.__coverage__));
+  a.deepEqual(Object.keys(g).sort(),[...names].sort());
+  for(const n of Object.keys(g))for(const k of ['statementMap','fnMap','branchMap'])a.deepEqual(g[n][k],expected[n][k]);
+  map.merge(g);
+}
+function fixture({saved=null,denied=false,missingId,invalidFen=false,startupError}={}){
   class N extends EventTarget {
     children=[];dataset={};attrs={};classes=new Set();value='';
     classList={add:(...names)=>names.forEach(x=>this.classes.add(x))};
@@ -12,16 +18,20 @@ function fixture({saved=null,denied=false}={}){
     querySelectorAll(k){return k==='.square'?this.children:[]} focus(){doc.activeElement=this} select(){this.selectedText=true}
   }
   class TA extends N{}
-  const nodes=new Map(),get=id=>{if(!nodes.has(id))nodes.set(id,id==='fen-box'?new TA():new N());return nodes.get(id);};
+  const nodes=new Map(),get=id=>{if(id===missingId)return null;if(!nodes.has(id))nodes.set(id,id==='fen-box'&&!invalidFen?new TA():new N());return nodes.get(id);};
   const doc={getElementById:get,createElement:()=>new N()},clipboard=[],writes=[],window={};
   const ctx=vm.createContext({window,document:doc,HTMLTextAreaElement:TA,navigator:{clipboard:{async writeText(v){clipboard.push(v)}}},
     localStorage:{getItem(){if(denied)throw Error('denied');return saved;},setItem(k,v){if(denied)throw Error('denied');writes.push([k,v]);}}});
-  for(const f of ['vendor/chess-vendor.js','chess-rules.js','game.js']) vm.runInContext(fs.readFileSync(''+f,'utf8'),ctx,{filename:f});
+    const run=f=>vm.runInContext(fs.readFileSync(f,'utf8'),ctx,{filename:f});
+  run('vendor/chess-vendor.js');
+  run('chess-rules.js');
+  if(startupError){a.throws(()=>run('game.js'),startupError);recordCoverage(ctx);return;}
+  run('game.js');
   const emit=(who,name,props={})=>{const e=Object.assign(new Event(name,{cancelable:true}),props);who.dispatchEvent(e);return e;};
   const sq=s=>get('board').children.find(x=>x.dataset.square===s);
   return {get,doc,window,clipboard,writes,emit,sq,click:id=>emit(get(id),'click'),
     square:s=>emit(sq(s),'click'),state:()=>JSON.parse(get('debug-state').textContent),
-    record(){const g=JSON.parse(JSON.stringify(ctx.__coverage__));a.deepEqual(Object.keys(g).sort(),Object.keys(expected).sort());for(const n of Object.keys(g))for(const k of ['statementMap','fnMap','branchMap'])a.deepEqual(g[n][k],expected[n][k]);map.merge(g);}
+    record(){recordCoverage(ctx);}
   };
 }
 test('board keyboard focus, selection, drag/pointer, history, capture and undo use real chess rules',()=>{
@@ -104,4 +114,71 @@ test('checking move announces the threatened side; rejecting clipboard preserves
   a.equal(get('fen-box').selectedText,true);
   a.equal(get('fen-box').value,state().fen);
   f.record();
+});
+
+
+
+test('debug moves, stale promotion callbacks, and White check messages stay consistent',()=>{
+  const f=fixture(); const {get,click,square,state,emit}=f;
+  const debug=f.window.__quietChessDebug;
+  debug.setFen('7k/P7/8/8/8/8/8/7K w - - 0 1');
+  debug.move('a7','a8');
+  const outdated=get('promotion-choices').children[0];
+  square('h1');
+  a.equal(state().selected,null);
+  emit(get('promotion-choices').children[3],'click');
+  emit(outdated,'click');
+  a.deepEqual(state().history,['a8=N']);
+  a.match(state().fen,/^N6k/);
+  debug.setFen('4k3/r7/8/8/8/8/8/4K3 b - - 0 1');
+  debug.move('a7','a1');
+  a.equal(get('turn-status').textContent,'White to move, in check.');
+  debug.setFen('7k/5Q2/6K1/8/8/8/8/8 w - - 0 1');
+  debug.move('f7','g7');
+  a.equal(get('turn-status').textContent,'White wins by checkmate.');
+  click('new-game');
+  square('e2');square('h5');
+  a.equal(state().selected,null);
+  for(const [from,to] of [['e2','e4'],['d7','d5'],['a2','a3'],['d5','e4']]){square(from);square(to);}
+  a.equal(get('captured-pieces').textContent,'White Pawn');
+  click('mute-sound');click('mute-sound');
+  a.equal(get('mute-sound').textContent,'Mute');
+  a.equal(get('mute-sound').attrs['aria-pressed'],'false');
+  f.record();
+});
+
+test('rules offer both castling options, whole-board moves, and historical FEN-only saves',()=>{
+  const f=fixture();
+  const rules=f.window.ChessRules;
+  const fen='r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1';
+  const fresh=rules.fromFEN(fen);
+  a.equal(rules.undo(fresh),fresh);
+  a.equal(rules.coordsToSquare(-1,0),null);
+  a.equal(rules.coordsToSquare(0,8),null);
+  a.equal(rules.toFEN(rules.deserialize(JSON.stringify(fen))),fen);
+  const compact=rules.deserialize(JSON.stringify({fen}));
+  a.equal(compact.history.length,0);a.equal(compact.captured.length,0);
+  const castles=rules.legalMoves(fresh,'e1').filter(move=>move.castle);
+  a.deepEqual(Array.from(castles,move=>move.castle).sort(),['K','Q']);
+  a.ok(rules.allLegalMoves(fresh).some(move=>move.san==='O-O-O'));
+  a.throws(()=>rules.fromFEN('r3k2r/8/8/8/8/8/8/R3K2R w Z - 0 1'),/Invalid FEN castling rights/);
+  a.throws(()=>rules.fromFEN('r3k2rr/8/8/8/8/8/8/R3K2R w KQkq - 0 1'));
+  f.record();
+});
+
+test('startup reports missing board, wrong FEN control, and missing engine with specific errors',()=>{
+  fixture({missingId:'board',startupError:/Missing #board/});
+  fixture({invalidFen:true,startupError:/Expected FEN textarea/});
+  const js=name=>fs.readFileSync(name,'utf8');
+  const noRules=vm.createContext({window:{}});
+  a.throws(()=>vm.runInContext(js('game.js'),noRules),/Chess rules are unavailable/);
+  recordCoverage(noRules,['game.ts']);
+  const noEngine=vm.createContext({window:{}});
+  a.throws(()=>vm.runInContext(js('chess-rules.js'),noEngine),/Chess rules core is unavailable/);
+  recordCoverage(noEngine,['chess-rules.ts']);
+  const server=vm.createContext({require,window:{}});
+  vm.runInContext(js('chess-rules.js'),server);
+  const rules=server.window.ChessRules;
+  a.equal(rules.allLegalMoves(rules.createGame()).length,20);
+  recordCoverage(server,['chess-rules.ts']);
 });
